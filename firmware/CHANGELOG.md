@@ -11,6 +11,29 @@ All changes are binary patches applied by `build.py` to the stock image, in both
 
 ---
 
+## 152 / 153 (dev, `build.py --combo-switch [--debounce 2]`) – 153 tested on hardware
+
+### Toggle combos on the pedal
+- **Hold D while powering on** until the greeting ends: it shows `cOF` (combos now off) or `cOn` (now on), and the
+  setting is saved 5 s later (the same save request a Bluetooth write makes). Mode 3 then returns to the bank screen.
+- Room for it: the four combo checks now share two subroutines (`pair_pend`, `pair_hold`), same behaviour as stock.
+- **153** = 152 with a 10 ms debounce (2 ticks instead of 3). Tested on hardware: no double triggers.
+
+## 151 (dev, `build.py --combo-switch`) – tested on hardware
+
+### Switch combos on/off without reflashing
+- Settings byte `0x5c60` (unused in stock, outside what CubeSuite writes, saved with the settings, 0 after a factory reset):
+  - `0` = combos on, as in 142: A+B = E, C+D = F (mode 3: bank down/up), A+D 5 s = factory reset, B+C 2 s = Bluetooth off/on.
+  - `1` = combos off: every switch sends its own press/release, and a press fires right after the 15 ms debounce
+    (no 30 ms combo window): ~15 ms instead of ~45 ms. Mode 3 has no bank up/down from the pedal then.
+- Set it with `combo_flag.py on|off` (Bluetooth, Sinco cmd 0x22 to DEV 0x5c60; write without response; on macOS
+  it also finds a pedal that is paired and already connected).
+- Space: the stock combo code is rewritten shorter with the same behaviour (patch_src/combo.s); no new code cave.
+
+### Bluetooth connection parameters (stock, unchanged)
+- On connect the pedal requests 7.5–11.25 ms, latency 0, timeout 1 s (table @0x1e18aee, sent by 0x1e0e544 via
+  BLE op 0xb); if the host rejects it, 15 ms. The host decides the interval in the end.
+
 ## 142 (version 14, build 2) – current
 
 ### Fix: USB-MIDI not detected (bug since the first greeting builds, still in 141)

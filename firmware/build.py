@@ -140,6 +140,39 @@ GREET = [
     (0x1e1cc26, bytes.fromhex('0893e101'),  # imm32 of `r1 = 0x1e19308` @0x1e1cc24 -> 0x1e00100
      bytes.fromhex('0001e001')),
 ]
+# Switch combos on/off at run time (source: patch_src/combo.s + combo.ld). The stock combo code of the 5 ms
+# switch poll (A+B = E, C+D = F, A+D 5 s = factory reset, B+C 2 s = Bluetooth off/on) is rewritten shorter, with
+# the same behaviour (two shared subroutines), plus a check of settings byte 0x5c60 (RAM 0x190f0, unused in stock,
+# zeroed by a factory reset):
+#   0 = combos on (stock),  not 0 = combos off and a debounced press fires at once (no pending window).
+# Toggle: hold D while powering on until the greeting ends (shows cOF / cOn, saved 5 s later), or over Bluetooth:
+# Sinco cmd 0x22 (write), type 4 (DEV), addr 0x5c60, 1 byte (combo_flag.py).
+# (address, region end, SHA-256 of the stock bytes of the whole region (or the bytes), new bytes; rest = nop)
+COMBO_FLAG = 0x5c60
+COMBO = [
+    (0x1e11f34, 0x1e11fe0, 'eab63e4c34057d932338083b8a0b6938af0f1785c67293b8bb7582f1f6836900',  # combo block -> combo, pend, boot_toggle
+     bytes.fromhex('c0fff0900100084001ff00004f0004e1eee148814983422480ea460148854987422580ea41014881'
+                   '498702e14ee043e0e80380ea46014883498502e14ce043e0900180ea3e01c0ea3100c0fff0900100'
+                   '084001ff0000840052ee51c0c0ea6600c4ff9495010048410056c1fff09001001840432152260042'
+                   '43205a2e9b407b3a52ed4f355823512f80ea70a0684080f8020680ead90968413604c0ea4c04')),
+    (0x1e12038, 0x1e1203e, bytes.fromhex('52ee51c00491'),  # debounce done: state = pending -> goto pend
+     bytes.fromhex('ffeaa1ff0000')),
+    (0x1e121dc, 0x1e12230, '974e13b8734f7736cccbfaf40342b5f3d2e1527aef8fdb6019945c7ca903a8e9',  # stock overflow block -> pair_pend, pair_hold
+     bytes.fromhex('0d4085f809c81d4085f806c845249d408d4020164120d90080000d401f4085f8080287f806024520'
+                   'ad6045249d408d40800085f80b0887f809082d6003e902505d81ad6083e802504525f7908000')),
+    (0x1e00444, 0x1e0044c, bytes.fromhex('68413604c0ea0f92'),  # greet() end (needs the greeting patch) -> goto boot_toggle
+     bytes.fromhex('c0eaa68d00000000')),
+]
+
+def apply_combo(d):
+    for addr, end, stock, new in COMBO:
+        o, n = a(addr), end - addr
+        assert len(new) <= n and len(new) % 2 == 0, f"combo: patch too long at {addr:#x}"
+        old = bytes(d[o:o+n])
+        ok = old == stock if isinstance(stock, bytes) else hashlib.sha256(old).hexdigest() == stock
+        assert ok, f"combo: unexpected stock bytes at {addr:#x}"
+        d[o:o+n] = new + bytes(n - len(new))         # 0x0000 = nop
+
 FF_INIT = 0x1e00100                  # 32 bytes of 0xff (empty flash-directory slot): BLE scheduler initializer
 TEXT_TABLE = 0x1e19308               # cave B: 32 bytes of 0xff in stock (BLE initializer, re-pointed to FF_INIT)
 TEXT_TABLE_MAX = 16                  # first half of cave B; bank_sw() lives in the second half
@@ -155,7 +188,7 @@ def greet_texts(frames, mode_key):
     assert len(t) <= TEXT_TABLE_MAX, f'texts too long ({len(t)} > {TEXT_TABLE_MAX} bytes)'
     return t
 
-def patch_member(member, D, F, tapfix, ident=None, greeting=None):
+def patch_member(member, D, F, tapfix, ident=None, greeting=None, combo=False):
     d = bytearray(member_decrypt(member[UBOOT:], KEY, POS))
     stock_plain = bytes(d)
     assert d[0x30:0x37] == b'app.bin', "unexpected app-area layout"
@@ -185,6 +218,9 @@ def patch_member(member, D, F, tapfix, ident=None, greeting=None):
         o = a(TEXT_TABLE)
         assert d[o:o+TEXT_TABLE_MAX] == bytes([0xff]) * TEXT_TABLE_MAX, "text table area not empty"
         d[o:o+TEXT_TABLE_MAX] = t + b'\xff' * (TEXT_TABLE_MAX - len(t))
+    if combo:
+        assert greeting, 'the combo switch patch hooks the end of the greeting'
+        apply_combo(d)
     rebuild_area_crcs(d)
     new = member[:UBOOT] + member_decrypt(bytes(d), KEY, POS)
     assert len(new) == len(member)
@@ -214,7 +250,7 @@ def load_stock(path):
                     f'  The file may be incomplete, damaged, or a different firmware version.')
 
 def build(stock_ufw, out_dir, tag, D, F, tapfix=True, version=14, ident='FootCtrlPlus_014-dtnprt', greeting=None,
-          suffix='', extras=False, revision=None):
+          suffix='', extras=False, revision=None, combo=False):
     ufw = bytearray(stock_ufw)
     cnt = decode_header(ufw)['count']
     def rd(i): return bytearray(xcode_block(bytes(ufw[0x40+i*0x50:0x40+(i+1)*0x50])))
@@ -226,7 +262,7 @@ def build(stock_ufw, out_dir, tag, D, F, tapfix=True, version=14, ident='FootCtr
         off, size = struct.unpack_from('<II', e, 0x08)
         member = bytes(ufw[off:off+size])
         assert struct.unpack_from('<H', e, 4)[0] == crc16(member), f"{name}: stock chunk CRC mismatch"
-        new, plain, stock_plain = patch_member(member, D, F, tapfix, ident, greeting)
+        new, plain, stock_plain = patch_member(member, D, F, tapfix, ident, greeting, combo)
         ufw[off:off+size] = new
         struct.pack_into('<H', e, 4, crc16(new)); wr(i, e)
         plains[name.decode()] = plain
@@ -258,6 +294,10 @@ def main():
                     'and the decrypted stock app area FootCtrlPlus_012_app.bin (input of patch_src/gen_table.py)')
     ap.add_argument('--rev-file', metavar='FILE', help='development builds: read the last revision number from FILE, '
                     'add 1, write it back and name the output FootCtrlPlus_<version>-dtnprt-<revision>.fwsc')
+    ap.add_argument('--combo-switch', action='store_true', help='dev build 152: switch combos (A+B, C+D, A+D, B+C) on/off '
+                    f'at run time with settings byte {COMBO_FLAG:#x} (0 = on, stock; 1 = off, presses fire at once); '
+                    'toggle: hold D while powering on')
+    ap.add_argument('--debounce', type=int, default=3, metavar='N', help='footswitch debounce in 5 ms ticks (default 3 = 15 ms; other values: dev build 153)')
     args = ap.parse_args()
     revision = None
     if args.rev_file:
@@ -275,17 +315,22 @@ def main():
 
     # version scheme: <version><build>, e.g. 142 = version 14, build 2 (3 digits: shown on the display,
     # in the name/version reply and in the .fwsc metadata)
-    VERSION = 142
+    # 142 release; dev builds (odd version 15x): 152 = combo switch, 153 = combo switch + other debounce
+    if args.debounce != 3 and not args.combo_switch:
+        print('ERROR: --debounce is only for dev builds (with --combo-switch)', file=sys.stderr); return 2
+    VERSION = (153 if args.debounce != 3 else 152) if args.combo_switch else 142
     # boot greeting: FRAMES of 3 characters (0.6 s each), then the battery percent, MODE_KEY and the mode number.
     # The first frame is blank: start-up screen blank (the mode 2/3 "000" that used to overwrite it is patched out).
     # No "dtn"/"Prt" since 142. The font has no K M V W X Z ("U" stands in for V).
     FRAMES = ['   ', 'Uer', f'{VERSION:03d}', 'bAt']
     MODE_KEY = 'nod'              # shown before the mode number (no M on 7 segments)
     GREETING = (FRAMES, MODE_KEY)
-    # footswitch timing: debounce D=3, combo window F=6 ticks of 5 ms (~40-45 ms press latency, 30 ms combo window)
+    # footswitch timing: debounce D=3 (--debounce), combo window F=6 ticks of 5 ms (~40-45 ms press latency, 30 ms combo window)
     SUFFIX = '-dtnprt'            # file name / .fwsc metadata: FootCtrlPlus_142-dtnprt.fwsc
-    base = build(stock, args.out, '', D=3, F=6, version=VERSION, ident=f'FootCtrlPlus_{VERSION:03d}{SUFFIX}',
-                 greeting=GREETING, suffix=SUFFIX, extras=args.extras, revision=revision)
+    assert 1 <= args.debounce <= 15, '--debounce: 1..15 ticks'
+    base = build(stock, args.out, '', D=args.debounce, F=6, version=VERSION, ident=f'FootCtrlPlus_{VERSION:03d}{SUFFIX}',
+                 greeting=GREETING, suffix=SUFFIX, extras=args.extras, revision=revision,
+                 combo=args.combo_switch)
     if args.rev_file:
         open(args.rev_file, 'w').write(f'{revision}' + chr(10))
         print(f'revision {revision} (saved in {args.rev_file})')

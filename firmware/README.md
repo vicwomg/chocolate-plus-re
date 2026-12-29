@@ -4,10 +4,12 @@ Everything needed to rebuild the custom firmware from the stock image.
 
 ```
 build.py          patches the original firmware 012 (checked by SHA-256) and writes FootCtrlPlus_142-dtnprt.fwsc
+combo_flag.py     switch combos on/off on a --combo-switch (151+) pedal over Bluetooth (bleak)
 fwsctool.py       .fwsc/.ufw container, LFSR member cipher, CRC16 (imported by build.py)
 FootCtrlPlus_012.fwsc (or the .ufw inside it) - original M-VAVE firmware, the build input (vendor, not in git):
                   https://www.cuvave.com/product?id=chocolate-plus
 patch_src/        cave.s + link.ld      - source of the 24-byte tap-fix code cave (pi32v2 asm)
+                  combo.s + combo.ld    - combo on/off switch (bytes embedded in build.py as COMBO)
                   greet.s + greet.ld    - boot greeting; asm_greet.sh assembles it (bytes are embedded in build.py)
                   dis.sh                - objdump check of patched images (WSL JieLi toolchain)
                   JieLi toolchain 2.5.3 (Linux/WSL): https://pkgman.jieliapp.com/s/linux-toolchain, unpack to ~/jltc/
@@ -21,6 +23,8 @@ patch_src/        cave.s + link.ld      - source of the 24-byte tap-fix code cav
 ```
 python build.py FootCtrlPlus_012.fwsc              # -> ./FootCtrlPlus_142-dtnprt.fwsc
 python build.py FootCtrlPlus_012.fwsc -o <folder>  # other output folder
+python build.py FootCtrlPlus_012.fwsc --combo-switch  # dev build FootCtrlPlus_152-dtnprt.fwsc: combos switchable
+python build.py FootCtrlPlus_012.fwsc --combo-switch --debounce 2   # dev build 153: same, 10 ms debounce
 python build.py FootCtrlPlus_012.fwsc --extras     # also the .ufw and the decrypted app area (_app.bin)
 python build.py FootCtrlPlus_012.fwsc --rev-file REVISION   # dev build: FootCtrlPlus_142-dtnprt-<n>.fwsc, n counted up in REVISION
 ```
@@ -43,9 +47,10 @@ Step-by-step guide for users: https://dtnprt.github.io/chocolate/firmware/#build
 | Status LED (PA0) dimmed | 20 ms LED timer 'on' @ 0x1e129ee → `led_on` (OUT only); 5 ms display timer digit store @ 0x1e11d78 → `led_pwm` | on = output high | PA0 output only in digit slot 0 → 1/3 duty at ~67 Hz |
 | Advanced custom (mode 3) screen | 2 sites @ 0x1e13064 / 0x1e13370 → `bank_sw` (font entry `x` = `-`) | `0xy` (2-digit bank, switch A–D) | `x-z` (bank, `-`, switch 1–4) |
 | Start screen blank | mode 2/3 screen fns @ 0x1e13a84 / 0x1e13aa0 | `000` | blank (first greeting frame no longer overwritten) |
+| Combo switch (`--combo-switch`, dev 152; `--debounce 2` → 153) | combo block 0x1e11f34–0x1e11fe0 + overflow 0x1e121dc–0x1e12230 rewritten shorter (patch_src/combo.s); pending entry @ 0x1e12038 → `pend` | A+B=E, C+D=F, A+D 5 s = factory reset, B+C 2 s = Bluetooth off/on | same, unless settings byte 0x5c60 (RAM 0x190f0) ≠ 0: no combos, press fires right after debounce (~15 ms). Toggle: hold D at power-on (`cOF`/`cOn`), or `combo_flag.py on/off`. Hook: greet() end @ 0x1e00444 → `boot_toggle` |
 | Fixes for not-free caves | `call` @ 0x1e15b06 → nop; imm @ 0x1e1cc26 → 0x1e00100; 0x1e11b06 left stock | – | see below |
 
-Press latency: ~95 ms stock, ~45 ms custom. A+B / C+D combos still work (30 ms window).
+Press latency: ~95 ms stock, ~45 ms custom. Combo switch build with combos off: ~15 ms (debounce only). A+B / C+D combos still work (30 ms window).
 
 ## Cipher and checksums
 - App area = `member_decrypt(flash.bin[0x1000:], key=0x180f, pos=0x20000)` (32-byte LFSR blocks).
