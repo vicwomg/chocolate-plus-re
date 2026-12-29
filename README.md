@@ -7,6 +7,8 @@ A fork of [dtnprt/chocolate-plus-re](https://github.com/dtnprt/chocolate-plus-re
 firmware 142 and adds an optional build with **switchable footswitch combos** and lower press latency. Without the new
 options, `build.py` still produces the official 142 byte for byte.
 
+Pre-built firmware files are in the [releases section](https://github.com/vicwomg/chocolate-plus-re/releases).
+
 What changes compared to 142 (build with `--combo-switch`; details in [firmware/CHANGELOG.md](firmware/CHANGELOG.md)):
 - **Combos can be turned off.** With combos off, every switch sends its own press and release, so A+B (or any other
   pair) work as independent momentary switches. All four combos are switched together: A+B = E, C+D = F (mode 3:
